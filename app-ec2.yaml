@@ -1,0 +1,728 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: AWS - Concierto App EC2 template.
+
+Parameters:
+  ParentStackName:
+    Type: String
+  WebsiteDomainName:
+    Type: String
+  VPCId:
+    Type: String
+  VPCCIDR:
+    Type: String
+  NetsecVPCCIDR:
+    Type: String 
+  AppPrivateSubnetAZ1ID:
+    Type: String
+  AppPrivateSubnetAZ2ID:
+    Type: String
+  PVTAMIImageId:
+    Type: String
+  # EBSKMSKeyId:
+  #   Type: String
+  environment:
+    Type: String
+  
+Resources:
+  LaunchTemplate:    
+    Type: 'AWS::EC2::LaunchTemplate'
+    Properties:
+      LaunchTemplateName: !Sub 'lt-concierto-${environment}'
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpTokens: required
+          
+  AppEC2Pem:
+    Type: AWS::EC2::KeyPair
+    Properties:
+      KeyFormat: pem
+      KeyName: !Sub 'concierto-${environment}-app-ec2-kp'
+
+  # AppEC2EBSCMKKey:
+  #   Type: 'AWS::KMS::Key'
+  #   Properties:
+  #     EnableKeyRotation: true
+  #     MultiRegion: true
+  #     KeySpec: 'SYMMETRIC_DEFAULT'
+  #     KeyUsage: 'ENCRYPT_DECRYPT'
+  #     KeyPolicy: 
+  #       Version: 2012-10-17
+  #       Id: !Sub 'concierto-${environment}-ec2-ebs-cmk'
+  #       Statement:
+  #         - Sid: Allow access through EBS for all principals in the account that are authorized to use EBS
+  #           Effect: Allow
+  #           Principal:
+  #             AWS: '*'
+  #           Action:
+  #             - 'kms:Encrypt'
+  #             - 'kms:Decrypt'
+  #             - 'kms:ReEncrypt*'
+  #             - 'kms:GenerateDataKey*'
+  #             - 'kms:CreateGrant'
+  #             - 'kms:DescribeKey'
+  #           Resource: '*'
+  #           Condition:
+  #             StringEquals:
+  #               'kms:ViaService': !Sub ec2.${AWS::Region}.amazonaws.com
+  #               'kms:CallerAccount': !Sub '${AWS::AccountId}'
+  #         - Sid: Allow direct access to key metadata to the account
+  #           Effect: Allow
+  #           Principal:
+  #             AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+  #           Action:
+  #             - 'kms:*'
+  #           Resource: '*'        
+  #     RotationPeriodInDays: 365
+
+  # AppEC2EBSCMKKeyAlias:
+  #   Type: AWS::KMS::Alias
+  #   Properties:
+  #     AliasName: !Sub 'alias/concierto-${environment}-app-ec2-ebs-cmk'
+  #     TargetKeyId:
+  #       Ref: AppEC2EBSCMKKey
+  #   DependsOn:
+  #     AppEC2EBSCMKKey
+
+  AppEC2Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'concierto-${environment}-AppEC2Role'
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+                - 'rds.amazonaws.com'
+            Action:
+              - sts:AssumeRole
+      Path: /
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - 'arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole'
+        - 'arn:aws:iam::aws:policy/service-role/AmazonS3ObjectLambdaExecutionRolePolicy'
+        - 'arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy'
+      Policies:
+        - PolicyName: !Sub 'pol-concierto-${environment}'
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 's3:GetObject'
+                  - 's3:List*'
+                  - 's3:PutObject'
+                  - 's3:Get*'
+                  - 's3:Delete*'
+                  - 's3:AbortMultipartUpload'
+                  - 's3:CreateBucket'
+                  - 's3:PutBucketPublicAccessBlock'
+                  - 'translate:TranslateText'
+                Resource:
+                  - '*'
+              - Effect: Allow
+                Action:
+                  - 'ec2:DescribeSubnets'
+                  - 'ec2:DescribeSecurityGroups'
+                  - 'ec2:DescribeVpcs'
+                  - 'ec2:DescribeVpcEndpoints'
+                  - 'ec2:DescribeVolumes'
+                  - 'ec2:DescribeInstanceTypes'
+                  - 'ec2:DescribeRegions'
+                  - 'ec2:DescribeAvailabilityZones'
+                  - 'ec2:DescribeKeyPairs'
+                  - 'ec2:DescribeTransitGateways'
+                Resource:
+                  - '*' 
+              - Effect: Allow
+                Action:
+                  - 'secretsmanager:DeleteSecret'
+                  - 'secretsmanager:GetSecretValue'
+                  - 'secretsmanager:UpdateSecret'
+                  - 'secretsmanager:GetResourcePolicy'
+                  - 'secretsmanager:DescribeSecret'
+                  - 'secretsManager:PutResourcePolicy'
+                  - 'secretsmanager:CreateSecret'
+                  - 'secretsmanager:PutSecretValue'
+                Resource:
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:concierto-${environment}-*'
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:*cmdb*'
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:*cmig*'
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:*mcsquare*'
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:*smtp*'
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:*hercules*'
+                  - !Sub 'arn:aws:secretsmanager:ap-south-1:559050213572:secret:*CMIGRATE*'
+                  - !Sub 'arn:aws:secretsmanager:ap-south-1:559050213572:secret:*secret*'
+              - Effect: Allow
+                Action:
+                  - 'secretsmanager:CreateSecret'
+                Resource:
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:*'              
+              - Effect: Allow
+                Action:
+                  - 'secretsmanager:ListSecretVersionIds'
+                  - 'secretsmanager:ListSecrets'
+                Resource:
+                  - '*'      
+              - Effect: Allow
+                Action:
+                  - 'kms:*'
+                Resource:
+                  - '*'
+              - Effect: Allow
+                Action:
+                  - 'ecr:BatchCheckLayerAvailability'
+                  - 'ecr:GetDownloadUrlForLayer'
+                  - 'ecr:BatchGetImage'
+                  - 'ecr:ListImages'
+                  - 'ecr:GetAuthorizationToken'
+                  - 'ecr:CompleteLayerUpload'
+                  - 'ecr:InitiateLayerUpload'
+                  - 'ecr:UploadLayerPart'
+                  - 'ecr:PutImage'
+                  - 'ecr:DescribeImages'
+                  - 'ecr:DescribeRepositories'
+                  - 'ecr:GetRepositoryPolicy'
+                Resource: 
+                  - '*'
+              - Effect: Allow
+                Action:
+                  - 'logs:CreateLogStream'
+                  - 'logs:PutLogEvents'
+                  - 'logs:CreateLogGroup'
+                Resource:
+                  - '*'
+              - Effect: Allow
+                Action:
+                  - 'pricing:GetProducts'
+                  - 'pricing:GetAttributeValues'
+                Resource:
+                  - '*'
+              - Effect: Allow
+                Action:
+                  - 'ec2:DescribeSubnets'
+                  - 'ec2:DescribeSecurityGroups'
+                  - 'ec2:DescribeVpcs'
+                  - 'ec2:DescribeVpcEndpoints'
+                  - 'ec2:DescribeVolumes'
+                  - 'ec2:DescribeInstanceTypes'
+                  - 'ec2:DescribeRegions'
+                  - 'ec2:DescribeAvailabilityZones'
+                  - 'ec2:DescribeKeyPairs'
+                  - 'ec2:DescribeTransitGateways' 
+                Resource:
+                  - '*'
+              - Effect: Allow
+                Action:
+                  - 'elasticloadbalancing:DescribeInstanceHealth'
+                Resource: '*'
+
+  AppEC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub 'concierto-${environment}-App-EC2InstanceProfile'
+      Path: /
+      Roles: 
+      - !Ref 'AppEC2Role'
+
+  PVTAMIInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: c6a.16xlarge
+      ImageId: !Ref PVTAMIImageId
+      KeyName: !Ref AppEC2Pem
+      SecurityGroupIds: 
+        - !Ref AppEC2SecurityGroup
+      SubnetId: !Ref AppPrivateSubnetAZ1ID
+        # Fn::ImportValue:
+        #   'Fn::Sub': 'concierto-${environment}-ECSPrivateSubnetAZ1'   
+      IamInstanceProfile: !Ref AppEC2InstanceProfile  
+      # BlockDeviceMappings: 
+      #   - DeviceName: "/dev/sda1"
+      #     Ebs:
+      #       VolumeSize: 200       
+      #       Encrypted: true
+      #       KmsKeyId: !Ref EBSKMSKeyId # this needs to test 
+      LaunchTemplate:
+        LaunchTemplateId:
+          Ref: LaunchTemplate
+        Version: '1'          
+      Tags:
+        - Key: Name
+          Value: !Sub "concierto-${environment}-APP-HOST"
+
+  SMTPCredentialSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub 'concierto-${environment}-${AWS::Region}-smtp'
+      Description: 'Storing SMTP credentials for email configuration'
+      SecretString:  "{}" 
+
+  LoadBalancerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Join ['-', [!Ref ParentStackName, 'LoadBalancerSecurityGroup']]
+      VpcId: !Sub '${VPCId}'
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref NetsecVPCCIDR
+          Description: 'Rule to Open SSL Port for internal Network'
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: !Ref VPCCIDR
+          Description: 'Inbound rule for concierto inter service comms'   
+
+
+  AppEC2SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Join ['-', [!Ref ParentStackName, 'AppEC2SecurityGroup']]
+      VpcId: !Sub '${VPCId}' 
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3000
+          ToPort: 3000  
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto UI service'
+        - IpProtocol: tcp
+          FromPort: 3057
+          ToPort: 3057
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto CMDB ETL service'
+        - IpProtocol: tcp
+          FromPort: 4003
+          ToPort: 4003
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto CMDB Integration service'
+        - IpProtocol: tcp
+          FromPort: 5006
+          ToPort: 5006
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto CMDB Reporting service'
+        - IpProtocol: tcp
+          FromPort: 5001
+          ToPort: 5001
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto Discovery Engine service'
+        - IpProtocol: tcp
+          FromPort: 5004
+          ToPort: 5004
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto Discovery Producer service'
+        - IpProtocol: tcp
+          FromPort: 5003
+          ToPort: 5003
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto Discovery Scheduler service'
+        - IpProtocol: tcp
+          FromPort: 4000
+          ToPort: 4000
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto ciclass-manager service'
+        - IpProtocol: tcp
+          FromPort: 4001
+          ToPort: 4001
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto CMDB Plugins service'
+        - IpProtocol: tcp
+          FromPort: 4002
+          ToPort: 4002
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto CMDB-Kafka service'
+        - IpProtocol: tcp
+          FromPort: 5007
+          ToPort: 5007
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto Hercules Engine'
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto backend app service'
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for ECR images'
+        - IpProtocol: TCP
+          FromPort: 8000
+          ToPort: 8000
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for Workflow Automation'
+        - IpProtocol: tcp
+          FromPort: 3016
+          ToPort: 3016
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto request-forms service'
+        - IpProtocol: tcp
+          FromPort: 3006
+          ToPort: 3006
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto master-service'
+        - IpProtocol: tcp
+          FromPort: 8083
+          ToPort: 8083
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto admin service'
+        - IpProtocol: tcp
+          FromPort: 8092
+          ToPort: 8092
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto app2container service'
+        - IpProtocol: tcp
+          FromPort: 8086
+          ToPort: 8086
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto auth service'
+        - IpProtocol: tcp
+          FromPort: 8084
+          ToPort: 8084
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto cloudadmin service'
+        - IpProtocol: tcp
+          FromPort: 6100
+          ToPort: 6100
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto prep service'
+        - IpProtocol: tcp
+          FromPort: 6101
+          ToPort: 6101
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto prereq-engine service'
+        - IpProtocol: tcp
+          FromPort: 6102
+          ToPort: 6102
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto prereq-mesaging service'
+        - IpProtocol: tcp
+          FromPort: 8090
+          ToPort: 8090
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto DB Modernization service'
+        - IpProtocol: tcp
+          FromPort: 4004
+          ToPort: 4004
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto Discovery Admin service'
+        - IpProtocol: tcp
+          FromPort: 5002
+          ToPort: 5002
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto Discovery consumer service'
+        - IpProtocol: tcp
+          FromPort: 5015
+          ToPort: 5015
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+          Description: 'Inbound rule for concierto secret manager Service'
+
+  InternalLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      LoadBalancerAttributes:
+        # this is the default, but is specified here in case it needs to be changed
+        - Key: idle_timeout.timeout_seconds
+          Value: 300
+        - Key: access_logs.s3.enabled
+          Value: 'true'
+        - Key: access_logs.s3.bucket
+          Value: !Ref LBAccessLogS3Bucket         
+      Name: !Sub 'lb-concierto-${environment}'
+      # "internal" is also an option
+      Scheme: 'internal'
+      SecurityGroups:
+        - !Ref LoadBalancerSecurityGroup
+      Subnets:
+        - !Ref AppPrivateSubnetAZ1ID
+        - !Ref AppPrivateSubnetAZ2ID
+    DependsOn: 
+      - LBAccessLogS3Bucket
+      - LBAccessLogS3Policy
+
+  S3CMKKey:
+    Type: AWS::KMS::Key
+    Properties:
+      BypassPolicyLockoutSafetyCheck: true
+      KeyPolicy:
+        Version: 2012-10-17
+        Id: !Sub 'concierto-${environment}-s3-cmk-key'
+        Statement:
+          - Sid: Enable IAM User Permissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"
+            Action:
+              - "kms:Describe*"
+              - "kms:Get*"
+              - "kms:List*"
+            Resource: "*"
+          - Sid: allow access through S3 for all principals in the account that are authorized to use S3
+            Effect: Allow
+            Principal:
+              AWS: "*"
+            Action:
+              - "kms:Encrypt"
+              - "kms:Decrypt"
+              - "kms:ReEncrypt*"
+              - "kms:GenerateDataKey*"
+              - "kms:CreateGrant"
+              - "kms:ListGrants"
+              - "kms:DescribeKey"
+              - "kms:RevokeGrant"
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "kms:CallerAccount": !Sub '${AWS::AccountId}'
+                "kms:ViaService": !Sub "s3.${AWS::Region}.amazonaws.com"
+          - Sid: allow edit for userrole and cftrole
+            Effect: Allow
+            Principal:
+              AWS:
+                - !Sub "arn:aws:iam::${AWS::AccountId}:role/concierto-${environment}-CFT-ExecRole"
+                - !Sub "arn:aws:iam::${AWS::AccountId}:role/app/concierto/concierto-${environment}-deploy-cft-UserRole"
+            Action:
+              - "kms:Create*"
+              - "kms:Describe*"
+              - "kms:Enable*"
+              - "kms:List*"
+              - "kms:Put*"
+              - "kms:Update*"
+              - "kms:Revoke*"
+              - "kms:Disable*"
+              - "kms:Get*"
+              - "kms:Delete*"
+              - "kms:TagResource"
+              - "kms:UntagResource"
+              - "kms:ScheduleKeyDeletion"
+              - "kms:CancelKeyDeletion"
+              - "kms:PutKeyPolicy"
+            Resource: "*"
+      KeyUsage: ENCRYPT_DECRYPT
+      EnableKeyRotation: true
+
+                    
+  S3CMKKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub 'alias/concierto-${environment}-s3-cmk-key-alias'
+      TargetKeyId:
+        Ref: S3CMKKey
+    DependsOn:
+      S3CMKKey
+
+  LBAccessLogS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'concierto-${environment}-lb-access-logs'
+      BucketEncryption: 
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: 
+              SSEAlgorithm: 'AES256'
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:  
+        Rules:
+          - ObjectOwnership: ObjectWriter            
+      LifecycleConfiguration:
+        Rules:
+          - Id: TransitionToStandardIA
+            Status: Enabled
+            Transition:
+              StorageClass: STANDARD_IA
+              TransitionInDays: 30
+          - Id: ExpireIn60DaysRule
+            Status: Enabled
+            ExpirationInDays: 60
+    DependsOn:
+      S3CMKKey          
+
+  LBAccessLogS3Policy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref LBAccessLogS3Bucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: logdelivery.elasticloadbalancing.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Join ['', ['arn:aws:s3:::', !Ref 'LBAccessLogS3Bucket', '/*']]
+    DependsOn: LBAccessLogS3Bucket
+
+  DiscoveryEES3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'concierto-${environment}-discovery-ee'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      BucketEncryption: 
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: 
+              # SSEAlgorithm: 'AES256'
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !Ref S3CMKKey
+            BucketKeyEnabled: true
+      OwnershipControls:  
+        Rules:
+          - ObjectOwnership: ObjectWriter            
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireIn90DaysRule
+            Status: Enabled
+            ExpirationInDays: 90
+    DependsOn:
+      S3CMKKey
+
+  CMDBAppS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'concierto-${environment}-cmdb-app'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      BucketEncryption: 
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: 
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !Ref S3CMKKey
+            BucketKeyEnabled: true
+      OwnershipControls:  
+        Rules:
+          - ObjectOwnership: ObjectWriter            
+      LifecycleConfiguration:
+        Rules:
+          - Id: TransitionToStandardIA
+            Status: Enabled
+            Transition:
+              StorageClass: STANDARD_IA
+              TransitionInDays: 30
+          - Id: ExpireIn60DaysRule
+            Status: Enabled
+            ExpirationInDays: 60
+    DependsOn:
+      S3CMKKey
+
+  DiscoveryEESecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub 'concierto-${environment}-${AWS::Region}-cmdb-disc-exec-engine'
+      Description: 'Discovery Execution Engine Service Secret'
+      SecretString: !Sub
+        - |
+          {
+            "access_key":"",
+            "secret_key":"",
+            "account_id":"${AWS::AccountId}",
+            "region":"${AWS::Region}",
+            "subnetS":"[${AppSubnet1},${AppSubnet2}]",
+            "securitygoups":"[${LoadBalancerSecurityGroup.GroupId}]",
+            "cluster_name":"${ParentStackName}"
+          }
+        - AppSubnet1: !Ref AppPrivateSubnetAZ1ID
+          AppSubnet2: !Ref AppPrivateSubnetAZ2ID
+
+  AssessmentRptS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'concierto-${environment}-assessment-migration-logs'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      BucketEncryption: 
+        ServerSideEncryptionConfiguration: 
+          - ServerSideEncryptionByDefault: 
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !Ref S3CMKKey
+            BucketKeyEnabled: true
+      OwnershipControls:  
+        Rules:
+          - ObjectOwnership: ObjectWriter            
+      LifecycleConfiguration:
+        Rules:
+          - Id: TransitionToStandardIA
+            Status: Enabled
+            Transition:
+              StorageClass: STANDARD_IA
+              TransitionInDays: 30
+          - Id: ExpireIn60DaysRule
+            Status: Enabled
+            ExpirationInDays: 60
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders:
+              - '*'
+            AllowedMethods:
+              - PUT
+              - POST
+              - DELETE
+            AllowedOrigins:
+              - !Sub 'https://${WebsiteDomainName}/'
+            ExposedHeaders: []
+          - AllowedHeaders: []
+            AllowedMethods:
+              - GET
+            AllowedOrigins:
+              - '*'
+            ExposedHeaders: []  
+    DependsOn:
+      S3CMKKey
+
+  CmigrateAnalyticsSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "concierto-${environment}-${AWS::Region}-cmigrate-analytics-secret"
+      Description: 'Cmigrate Analytics Secret'
+      SecretString: "{}"
+         
+  XmigrateAppPrivate:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub 'concierto-${environment}-${AWS::Region}-cmigrate-app-pvt-key'
+      Description: 'Creating pvt key for xmigrate app service'
+      SecretString: "{}"
+
+  XmigrateAppPublic:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub 'concierto-${environment}-${AWS::Region}-cmigrate-app-pub-key'
+      Description: 'Creating pub key for xmigrate app service'
+      SecretString: "{}"
+
+  XmigrateAppGcpData:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub 'concierto-${environment}-${AWS::Region}-cmigrate-app-gcp-data'
+      Description: 'Creating for xmigrate app service gcp data'
+      SecretString: "{}"
+
+
+Outputs:
+  InternalLoadBalancer:
+    Description: Internal LoadBalancer
+    Value: !Ref InternalLoadBalancer
+    Export:
+      Name: !Sub 'concierto-${environment}-InternalLoadBalancer'
+  InternalLoadBalancerDNSName:
+    Description: Internal LoadBalancer
+    Value: !GetAtt InternalLoadBalancer.DNSName
+    Export:
+      Name: !Sub 'concierto-${environment}-InternalLoadBalancerDNSName'
+  PVTAMIInstanceId:
+    Description: The Instance ID of the created EC2 instance
+    Value: !Ref PVTAMIInstance
+    Export:
+      Name: !Sub "concierto-${environment}-APP-HOST"
