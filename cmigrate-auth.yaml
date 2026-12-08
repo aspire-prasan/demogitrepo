@@ -1,0 +1,274 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: This template deploys ECS task for cmigrate-auth service
+Parameters:
+  ParentStackName:
+    Type: String
+  WebsiteDomainName:
+    Type: String
+  tenant:
+    Type: String
+  CmigrateEnv:
+    Type: String
+Resources:
+  ExternalTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${ParentStackName}-cmig-auth'
+      HealthCheckIntervalSeconds: 60
+      HealthCheckPath: "/api/cmigrate-auth/v1/healthcheck"
+      HealthCheckPort: 8086
+      HealthCheckTimeoutSeconds: 30
+      UnhealthyThresholdCount: 3
+      HealthyThresholdCount: 3
+      Port: 8086
+      Protocol: HTTP
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: 300
+      TargetType: instance
+      VpcId:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-VPCId'
+     
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Join ['-', [!Ref ParentStackName, cmigrate-auth-TaskDefinition]]
+      NetworkMode: bridge
+      RequiresCompatibilities:
+        - EC2
+      # Cpu: 1024
+      # Memory: 3072
+      ExecutionRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskExecutionRoleArn'
+      TaskRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskRoleArn'
+      ContainerDefinitions:
+        - Name: !Sub '${ParentStackName}-cmigrate-auth'
+          Image: !Sub '{{resolve:ssm:/__${CmigrateEnv}__/ecr_image/cmigrate-auth}}'
+          PortMappings:
+            - ContainerPort: 8086
+              HostPort: 8086
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: "REGION_NAME"
+              Value: !Sub "${AWS::Region}"
+            - Name: "ENV"
+              Value: "AMPP"
+            - Name: "SECRET_NAME"
+              Value: !Sub "secret-${ParentStackName}-cmigrate-app"
+            - Name: "SERVICE_NAME"
+              Value: "secretsmanager"
+            - Name: "HOSTED_ENVIRONMENT"
+              Value: "AWS"
+            - Name: "LOG_GROUP_NAME"
+              Value: !Sub "/ecs/${ParentStackName}/-cmigrate-auth"
+            - Name: "ansible_pilot_cred"
+              Value: '{"key":"ansible_pilot", "value":"Cmigrate@123"}'
+            - Name: "servicehost"
+              Value: !Sub "${WebsiteDomainName}"
+            - Name: "app_url"
+              Value: !Sub "https://${WebsiteDomainName}/"
+            - Name: "discover_admin_base_url"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "cmdb_base_url"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "discover_admin_version"
+              Value: "/api/discovery-admin/v1"
+            - Name: "cmdb_ci_data"
+              Value: "/api/cmdb-ciclass-manager/v1"
+            - Name: "ansible_staging_ip"
+              Value: '{"on-prem":"10.20.16.88", "azure":"10.0.0.29", "aws":"172.31.36.83", "gcp": "10.142.0.2"}'
+            - Name: "JWT_AUTH_ENABLED"
+              Value: "True"
+            - Name: "SECRET_KEY_LOCAL_AUTH"
+              Value: "MCSQUARELEARNING"
+            - Name: "XDG_RUNTIME_DIR"
+              Value: "/run/user/temp"
+            - Name: "BUCKET_NAME"
+              Value: !Sub cmigrate-${tenant}-assessment-migration-logs
+            - Name: "SENDER_EMAIL"
+              Value: "mcsquare.info@trianz.com"
+            - Name: "SENDER_EMAIL_PASS"
+              Value: "trl#E@$T&a9rLbAD"
+            - Name: "SMTP_SERVER"
+              Value: "smtp.office365.com"
+            - Name: "SMTP_SERVER_PORT"
+              Value: "587"
+            - Name: "APP_LOG_BUCKET_NAME"
+              Value: !Sub cmigrate-${tenant}-assessment-migration-logs
+            - Name: "discoveryservicehost"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "ALLOWED_ORIGIN"
+              Value: !Sub '["https://${WebsiteDomainName}", "http://localhost:3000"]' 
+            - Name: "auth_service_host"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "admin_service_host"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name:  "ADMIN_API_KEY"
+              Value: "260605f2-e8c3-4007-8996-3acda8f63e40"
+            - Name: "AUTH_API_KEY"
+              Value: "e0f34d34-9552-4f4f-a74f-29e83d1e65fc"
+            - Name: "CMIGRATE_AUTH_APM_SERVER_URL"
+              Value: "https://01822befa41047888e16211721ea0eae.apm.ap-south-1.aws.elastic-cloud.com:443"
+            - Name: "CMIGRATE_AUTH_APM_SERVICE_NAME"
+              Value: "cmigrate-auth"
+            - Name: "CMIGRATE_AUTH_APM_SECRET_TOKEN"
+              Value: "aIXA0PavmK1sJezZPU"
+            - Name: "CMIGRATE_AUTH_APM_ENVIRONMENT"
+              Value: "SMBPP"
+            - Name: "CMIGRATE_AUTH_APM_MONITORING_LOG"
+              Value: "false"
+          Secrets:
+            - Name: !Sub "secret-${ParentStackName}-cmigrate-app"
+              ValueFrom: !ImportValue
+                Fn::Sub: '${ParentStackName}-RDSCMigrateDBSecretArn'
+          MemoryReservation: 2048
+          Memory: 2304
+          Cpu: 1024
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              # awslogs-create-group: "true"
+              awslogs-region: !Ref AWS::Region
+              awslogs-group: !Ref LogGroup
+              awslogs-stream-prefix: ecs
+          Essential: true      
+  ExternalService:
+    Type: AWS::ECS::Service
+    DependsOn: 
+      - ExternalListenerRule
+      # - Service
+    Properties: 
+      ServiceName: !Sub '${ParentStackName}-cmigrate-auth'
+      Cluster: !Sub '${ParentStackName}'
+      TaskDefinition: !Ref TaskDefinition
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      DesiredCount: 1
+      HealthCheckGracePeriodSeconds: 30
+      # LaunchType: EC2
+      # NetworkConfiguration: 
+      #   AwsvpcConfiguration:
+      #     AssignPublicIp: DISABLED
+      #     Subnets:
+      #       - Fn::ImportValue:
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ1'
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ2'
+      #     SecurityGroups:
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ContainerSecurityGroup'
+      LoadBalancers:
+        - ContainerName: !Sub '${ParentStackName}-cmigrate-auth'
+          ContainerPort: 8086
+          TargetGroupArn: !Ref ExternalTargetGroup      
+  ExternalListenerRule:
+    Type: 'AWS::ElasticLoadBalancingV2::ListenerRule'
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ExternalTargetGroup
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - /api/cmigrate-auth/*
+              - /api/cmigrate-auth
+      ListenerArn:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-ListenerHTTPS'
+      Priority: 17
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${ParentStackName}/-cmigrate-auth'
+      RetentionInDays: 14 
+
+
+  SvcMaxCpuUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationAlarm'
+      AlarmDescription: "Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicAlert'
+
+  SvcMaxMemoryUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationAlarm'
+      AlarmDescription: "Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicAlert'
+  SvcMaxCpuUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'
+
+  SvcMaxMemoryUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'

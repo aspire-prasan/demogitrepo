@@ -1,0 +1,227 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: This template deploys ECS task for prereq-engine service
+Parameters:
+  ParentStackName:
+    Type: String
+  WebsiteDomainName:
+    Type: String
+  CmigrateEnv:
+    Type: String
+Resources:
+  ExternalTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${ParentStackName}-prerq-eng'
+      HealthCheckIntervalSeconds: 60
+      HealthCheckPath: "/api/prereq-engine/v1/healthcheck"
+      HealthCheckPort: 6101
+      HealthCheckTimeoutSeconds: 30
+      UnhealthyThresholdCount: 3
+      HealthyThresholdCount: 3
+      Port: 6101
+      Protocol: HTTP
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: 300
+      TargetType: instance
+      VpcId:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-VPCId'
+     
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Join ['-', [!Ref ParentStackName,  prerq-eng-TaskDefinition]]
+      NetworkMode: bridge
+      RequiresCompatibilities:
+        - EC2
+      # Cpu: 2048
+      # Memory: 4096
+      ExecutionRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskExecutionRoleArn'
+      TaskRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskRoleArn'
+      ContainerDefinitions:
+        - Name: !Sub '${ParentStackName}-prerq-eng'
+          Image: !Sub '{{resolve:ssm:/__${CmigrateEnv}__/ecr_image/prereq-engine}}'
+          PortMappings:
+            - ContainerPort: 6101
+              HostPort: 6101
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: "PREREQ_ENGINE_PORT"
+              Value: "6101"
+            - Name: "DISCOVERY_ADMIN_HOST"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "DISCOVERY_ADMIN_BASE_URL"
+              Value: !Sub "https://${WebsiteDomainName}/api/discovery-admin/v1"
+            - Name: "PREREQ_MESSAGING_HOST"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "PREREQ_MESSAGING_BASE_URL"
+              Value: !Sub "https://${WebsiteDomainName}/api/prereq-messaging/v1"
+            - Name: "PREREQ_ENGINE_APM_MONITORING_LOG"
+              Value: "false"
+            - Name: "PREREQ_ENGINE_APM_SERVER_URL"
+              Value: "https://01822befa41047888e16211721ea0eae.apm.ap-south-1.aws.elastic-cloud.com:443"
+            - Name: "PREREQ_ENGINE_APM_SECRET_TOKEN"
+              Value: "aIXA0PavmK1sJezZPU"
+            - Name: "PREREQ_ENGINE_ENVIRONMENT"
+              Value: "SMBPP"
+          MemoryReservation: 512
+          Memory: 768
+          Cpu: 256 
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              # awslogs-create-group: "true"
+              awslogs-region: !Ref AWS::Region
+              awslogs-group: !Ref LogGroup
+              awslogs-stream-prefix: ecs
+          Essential: true
+          MountPoints:
+            - ContainerPath: "/prereq-engine-logs"
+              SourceVolume: "prereqengineefs"
+              ReadOnly: false
+      Volumes:
+        - Name: prereqengineefs
+          EFSVolumeConfiguration:
+            FilesystemId: 
+              Fn::ImportValue: 
+                'Fn::Sub': '${ParentStackName}-efsid'
+            RootDirectory: "/"      
+  ExternalService:
+    Type: AWS::ECS::Service
+    DependsOn: 
+      - ExternalListenerRule
+      # - Service
+    Properties: 
+      ServiceName: !Sub '${ParentStackName}-prerq-eng'
+      Cluster: !Sub '${ParentStackName}'
+      TaskDefinition: !Ref TaskDefinition
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      DesiredCount: 1
+      HealthCheckGracePeriodSeconds: 30
+      # LaunchType: EC2
+      # NetworkConfiguration: 
+      #   AwsvpcConfiguration:
+      #     AssignPublicIp: DISABLED
+      #     Subnets:
+      #       - Fn::ImportValue:
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ1'
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ2'
+      #     SecurityGroups:
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ContainerSecurityGroup'
+      LoadBalancers:
+        - ContainerName: !Sub '${ParentStackName}-prerq-eng'
+          ContainerPort: 6101
+          TargetGroupArn: !Ref ExternalTargetGroup      
+  ExternalListenerRule:
+    Type: 'AWS::ElasticLoadBalancingV2::ListenerRule'
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ExternalTargetGroup
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - "/api/prereq-engine/*"
+              - "/api/prereq-engine/"
+      ListenerArn:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-ListenerHTTPS'
+      Priority: 21
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${ParentStackName}/-prerq-eng'
+      RetentionInDays: 14 
+  SvcMaxCpuUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationAlarm'
+      AlarmDescription: "Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicAlert'
+
+  SvcMaxMemoryUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationAlarm'
+      AlarmDescription: "Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicAlert'
+  SvcMaxCpuUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'
+
+  SvcMaxMemoryUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'

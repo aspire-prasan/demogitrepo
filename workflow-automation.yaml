@@ -1,0 +1,120 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: This template deploys ECS task for workflow automation service
+Parameters:
+  ParentStackName:
+    Type: String
+  WebsiteDomainName:
+    Type: String 
+  CmigrateEnv:
+    Type: String
+Resources:
+  ExternalTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${ParentStackName}-wkfl-atmn-tg'
+      HealthCheckIntervalSeconds: 60
+      HealthCheckPath: "/api/workflow-automation/health"
+      HealthCheckPort: 8000
+      HealthCheckTimeoutSeconds: 30
+      UnhealthyThresholdCount: 3
+      HealthyThresholdCount: 3
+      Port: 8000
+      Protocol: HTTP
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: 300
+      TargetType: instance
+      VpcId:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-VPCId'      
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Join ['-', [!Ref ParentStackName,  workflow-automation-TaskDefinition]]
+      NetworkMode: bridge
+      RequiresCompatibilities:
+        - EC2
+      Cpu: 2048
+      Memory: 4096
+      ExecutionRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskExecutionRoleArn'
+      TaskRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskRoleArn'
+      ContainerDefinitions:
+        - Name: !Sub '${ParentStackName}-workflow-automation'
+          Image: !Sub '{{resolve:ssm:/__${CmigrateEnv}__/ecr_image/workflow-automation}}'
+          PortMappings:
+            - ContainerPort: 8000
+              HostPort: 8000
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: "SVC_ENV_NAME"
+              Value: "AMP_GEHCPP"
+            - Name: "SVC_AWS_SM_REGION"
+              Value: !Sub "${AWS::Region}"
+            - Name: "SVC_CMIGRATE"
+              Value: !Sub "https://${WebsiteDomainName}"
+          MemoryReservation: 3072
+          Memory: 4096
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-region: !Ref AWS::Region
+              awslogs-group: !Ref LogGroup
+              awslogs-stream-prefix: ecs
+          Essential: true
+          
+  ExternalService:
+    Type: AWS::ECS::Service
+    DependsOn: 
+      - ExternalListenerRule
+    Properties: 
+      ServiceName: !Sub '${ParentStackName}-workflow-automation'
+      Cluster: !Sub '${ParentStackName}'
+      TaskDefinition: !Ref TaskDefinition
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      DesiredCount: 1
+      HealthCheckGracePeriodSeconds: 30
+      # LaunchType: FARGATE
+      # NetworkConfiguration: 
+      #   AwsvpcConfiguration:
+      #     AssignPublicIp: DISABLED
+      #     Subnets:
+      #       - !Sub '${ECSPrivateSubnetAZ1ID}'
+      #       - !Sub '${ECSPrivateSubnetAZ2ID}'
+      #     SecurityGroups:
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ContainerSecurityGroup'
+      LoadBalancers:
+        - ContainerName: !Sub '${ParentStackName}-workflow-automation'
+          ContainerPort: 8000
+          TargetGroupArn: !Ref ExternalTargetGroup
+
+
+  ExternalListenerRule:
+    Type: 'AWS::ElasticLoadBalancingV2::ListenerRule'
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ExternalTargetGroup
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - "/api/workflow-automation/*"
+              - "/api/workflow-automation"
+      ListenerArn:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-ListenerHTTPS'
+      Priority: 27
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${ParentStackName}/-workflow-automation'
+      RetentionInDays: 14
+   

@@ -1,0 +1,13 @@
+1. Run command: python
+If it is not working run following command
+
+sudo update-alternatives --install /usr/bin/python python /usr/bin/python3.9 1
+
+2. Run the following commands in sequence 
+
+	sudo yum install ansible
+	sudo yum install python3-pip
+	pip install pypsrp
+	pip install pysocks
+	pip install pywinrm
+	pip install pexpect

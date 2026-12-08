@@ -1,0 +1,155 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: This template deploys ECS task for  Request Forms service
+Parameters:
+  ParentStackName:
+    Type: String
+  WebsiteDomainName:
+    Type: String
+  CmigrateEnv:
+    Type: String
+Resources:
+  ExternalTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${ParentStackName}-rqust-frm-tg'
+      HealthCheckIntervalSeconds: 60
+      HealthCheckPath: "/api/requestForm/health"
+      HealthCheckPort: 3016
+      HealthCheckTimeoutSeconds: 30
+      UnhealthyThresholdCount: 3
+      HealthyThresholdCount: 3
+      Port: 3016
+      Protocol: HTTP
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: 300
+      TargetType: instance
+      VpcId:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-VPCId'
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Join ['-', [!Ref ParentStackName,  request-forms-TaskDefinition]]
+      NetworkMode: bridge
+      RequiresCompatibilities:
+        - EC2
+      # Cpu: 2048
+      # Memory: 4096
+      ExecutionRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskExecutionRoleArn'
+      TaskRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskRoleArn'
+      ContainerDefinitions:
+        - Name: !Sub '${ParentStackName}-request-forms'
+          Image: !Sub '{{resolve:ssm:/__${CmigrateEnv}__/ecr_image/request-forms}}'
+          PortMappings:
+            - ContainerPort: 3016
+              HostPort: 3016
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: "SVC_ENV_NAME"
+              Value: "AMP_GEHCPP"
+            - Name: "SVC_AWS_SM_REGION"
+              Value: !Sub "${AWS::Region}"
+            - Name: "SVC_DOMAIN_URL"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "SVC_WORKFLOW_MANAGEMENT"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "SVC_CMIGRATE"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "SVC_MASTER"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "SVC_HERCULES_ENGINE"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "SVC_DB_SECRET_NAME"
+              Value: !Sub "secret-${ParentStackName}-cmdb2-secmgr-6"    
+            - Name: "ELASTIC_APM_ENABLED"
+              Value: "false"
+            - Name: "ELASTIC_APM_ENVIRONMENT"
+              Value: "AMPPreprod"            
+            - Name: "ELASTIC_APM_SERVER_URL"
+              Value: "https://a89e544c4f48438ca73afa74a33b9e2a.apm.ap-south-1.aws.elastic-cloud.com:443"
+            - Name: "ELASTIC_APM_SECRET_TOKEN"
+              Value: "gLUGJsOAUMKfiSYhLf" 
+          Secrets:
+            - Name: !Sub "secret-${ParentStackName}-cmdb2-secmgr-6"
+              ValueFrom:
+                Fn::ImportValue:
+                  'Fn::Sub': '${ParentStackName}-RDSCMDBDBSecretArn'
+          MemoryReservation: 512
+          Memory: 768
+          Cpu: 256 
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-region: !Ref AWS::Region
+              awslogs-group: !Ref LogGroup
+              awslogs-stream-prefix: ecs
+          Essential: true
+          MountPoints:
+            - ContainerPath: "/ansible_runner/logs/"
+              SourceVolume: "requestformsefs"
+              ReadOnly: false
+      Volumes:
+        - Name: requestformsefs
+          EFSVolumeConfiguration:
+            FilesystemId: 
+              Fn::ImportValue: 
+                'Fn::Sub': '${ParentStackName}-efsid'
+            # RootDirectory: "/"
+                 
+  ExternalService:
+    Type: AWS::ECS::Service
+    DependsOn: 
+      - ExternalListenerRule
+    Properties: 
+      ServiceName: !Sub '${ParentStackName}-request-forms'
+      Cluster: !Sub '${ParentStackName}'
+      TaskDefinition: !Ref TaskDefinition
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      DesiredCount: 1
+      HealthCheckGracePeriodSeconds: 30
+      # LaunchType: FARGATE
+      # NetworkConfiguration: 
+      #   AwsvpcConfiguration:
+      #     AssignPublicIp: DISABLED
+      #     Subnets:
+      #       - !Sub '${ECSPrivateSubnetAZ1ID}'
+      #       - !Sub '${ECSPrivateSubnetAZ2ID}'
+      #     SecurityGroups:
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ContainerSecurityGroup'
+      LoadBalancers:
+        - ContainerName: !Sub '${ParentStackName}-request-forms'
+          ContainerPort: 3016
+          TargetGroupArn: !Ref ExternalTargetGroup
+
+
+  ExternalListenerRule:
+    Type: 'AWS::ElasticLoadBalancingV2::ListenerRule'
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ExternalTargetGroup
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - "/api/requestForm/*"
+              - "/api/requestForm"
+      ListenerArn:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-ListenerHTTPS'
+      Priority: 24
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${ParentStackName}/-request-forms'
+      RetentionInDays: 14
+     

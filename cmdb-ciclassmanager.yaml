@@ -1,0 +1,268 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: This template deploys ECS task for cmdb ciclass manager service
+Parameters:
+  ParentStackName:
+    Type: String
+  WebsiteDomainName:
+    Type: String
+  CmigrateEnv:
+    Type: String
+Resources:
+  ExternalTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${ParentStackName}-cmdb-cicls-tg'
+      HealthCheckIntervalSeconds: 60
+      # will look for a 200 status code by default unless specified otherwise
+      HealthCheckPath: "/api/cmdb-ciclass-manager/health"
+      HealthCheckPort: 3051
+      HealthCheckTimeoutSeconds: 30
+      UnhealthyThresholdCount: 3
+      HealthyThresholdCount: 3
+      Port: 3051
+      Protocol: HTTP
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: 300
+      TargetType: instance
+      VpcId:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-VPCId'
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    # Makes sure the log group is created before it is used.
+    Properties:
+      # Name of the task definition. Subsequent versions of the task definition are grouped together under this name.
+      Family: !Join ['-', [!Ref ParentStackName,  cmdb-ciclassmanager-TaskDefinition]]
+      # awsvpc is required for Fargate
+      NetworkMode: bridge
+      RequiresCompatibilities:
+        - EC2
+      # Cpu: 1024
+      # Memory: 3072
+      ExecutionRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskExecutionRoleArn'
+      TaskRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskRoleArn'
+      ContainerDefinitions:
+        - Name: !Sub '${ParentStackName}-cmdb-ciclassmanager'
+          Image: !Sub '{{resolve:ssm:/__${CmigrateEnv}__/ecr_image/cmdb-ciclass-manager}}'
+          PortMappings:
+            - ContainerPort: 3051
+              HostPort: 3051
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: "AWS_DEFAULT_REGION"
+              Value: !Sub "${AWS::Region}"
+            - Name: "CMDB_ENVIRONMENT"
+              Value: "AMPPP_CMIGRATE"
+            - Name: "CMDB_CICLASS_MANAGER_HOST"
+              Value: "localhost"
+            - Name: "CMDB_CICLASS_MANAGER_PORT"
+              Value: "3051"
+            - Name: "CMDB_DB_CONNECTION_KEY"
+              Value: !Sub "secret-${ParentStackName}-cmdb2-secmgr-6"
+            - Name: "CMDB_SECURE_KEY_PATTERN"
+              Value: !Sub "secret-np-${AWS::Region}-wl-tg_ampp_cmdb2-secmgr-2-"
+            - Name: "CMDB_AWS_SERVICE_MAX_RETRIES"
+              Value: "10"
+            - Name: "CMDB_AGGREGATOR_AWS_CONFIG_SERVICE_BASE_DELAY_MICRO_SECONDS"
+              Value: "500"
+            - Name: "CMDB_IDENTIFICATION_URL"
+              Value: !Sub 'https://${WebsiteDomainName}/api/cmdb-ciclass-manager/v1/ci-identification' 
+            - Name: "AWS_REGION_LIST_INTEGRATION_URL"
+              Value: !Sub 'https://${WebsiteDomainName}/api/cmdb-integration/v1/getAWSRegionsList'    
+            - Name: "AZURE_REGION_INTEGRATION_URL"
+              Value: !Sub 'https://${WebsiteDomainName}/api/cmdb-integration/v1/getAzureRegionsList'
+            - Name: "TICKET_SERVICE_INCIDENTS_URL"
+              Value: "https://dev.concierto.cloud/api/ticket/getIncidentsByCIs"
+            - Name: "TICKET_SERVICE_SR_URL"
+              Value: "https://dev.concierto.cloud/api/requestForm/getRequestByCIs"
+            - Name: "TICKET_SERVICE_CHANGE_URL"
+              Value: "https://dev.concierto.cloud/api/plannedActivity/getChangeByCIs"
+            - Name: "GET_RELATED_ALERTS_URL"
+              Value: "https://dev.concierto.cloud/api/ere/getRelatedAlerts"
+            - Name: "CMDB_REQ_RES_LIMIT"
+              Value: "2mb"
+            - Name: "CMDB_HOST_URL"
+              Value: !Sub "https://${WebsiteDomainName},http://localhost:3000,https://cmigrate-user.cmigrate.com"
+            - Name: "CMIGRATE_APPLICATION_MAPPING_BY_ID_URL"
+              Value: !Sub "https://${WebsiteDomainName}/api/cmdb-ciclass-manager/v1/getApplicationMappingById" 
+            - Name: "CMDB_ELASTIC_APM_SERVER_URL"
+              Value: "https://01822befa41047888e16211721ea0eae.apm.ap-south-1.aws.elastic-cloud.com:443"
+            - Name: "CMDB_ELASTIC_CMDB_CICLASS_MANAGER_SERVICE_NAME"
+              Value: "cmdb-ciclass-manager"
+            - Name: "CMDB_CICLASS_MANAGER_ELASTIC_KEY"
+              Value: !Sub "secret-${ParentStackName}-${AWS::Region}-elastic-key"
+            - Name: "CMDB_ELASTIC_CMDB_CICLASS_MANAGER_ENVIRONMENT"
+              Value: "SMBPP"
+            - Name: "CMDB_APM_MONITORING_LOG"
+              Value: "false"
+            - Name: "AUDIT_LOGS_ENABLED"
+              Value: "true"
+            - Name: "USER_GROUP_AND_USER_ROLE_MIGRATE_URL"
+              Value: !Sub "https://${WebsiteDomainName}/api/cmigrate-admin/v1/get-user-roles-and-groups/"
+            - Name: "CMIGRATE_AUTH_SERVER"
+              Value: !Sub "https://${WebsiteDomainName}/api/cmigrate-auth/v1/check-token/"
+            - Name: "FETCH_TENANT_BY_IDS_URL"
+              Value: !Sub "https://${WebsiteDomainName}/api/cmigrate-admin/v1/fetch_tenant_by_ids/"    
+            - Name: "CMDB_CICLASS_MANAGER_LOGGER_LEVEL"
+              Value: "debug"         
+          Secrets:
+            - Name: !Sub "secret-${ParentStackName}-cmdb2-secmgr-6"
+              ValueFrom: !ImportValue
+                Fn::Sub: '${ParentStackName}-RDSCMDBDBSecretArn'
+            - Name: !Sub "secret-${ParentStackName}-${AWS::Region}-elastic-key"
+              ValueFrom: !ImportValue
+                Fn::Sub: '${ParentStackName}-ElasticSecretArn' 
+          MemoryReservation: 512
+          Memory: 768
+          Cpu: 256
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              # awslogs-create-group: "true"
+              awslogs-region: !Ref AWS::Region
+              awslogs-group: !Ref LogGroup
+              awslogs-stream-prefix: ecs
+          Essential: true
+  ExternalService:
+    Type: AWS::ECS::Service
+    DependsOn: 
+      - ExternalListenerRule
+      # - Service
+    Properties: 
+      ServiceName: !Sub '${ParentStackName}-cmdb-ciclassmanager'
+      Cluster: !Sub '${ParentStackName}'
+      TaskDefinition: !Ref TaskDefinition
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      DesiredCount: 1
+      # This may need to be adjusted if the container takes a while to start up
+      HealthCheckGracePeriodSeconds: 30
+      # LaunchType: EC2
+      # NetworkConfiguration: 
+      #   AwsvpcConfiguration:
+      #     AssignPublicIp: DISABLED
+      #     Subnets:
+      #       - Fn::ImportValue:
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ1'
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ2'
+      #     SecurityGroups:
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ContainerSecurityGroup'
+      LoadBalancers:
+        - ContainerName: !Sub '${ParentStackName}-cmdb-ciclassmanager'
+          ContainerPort: 3051
+          TargetGroupArn: !Ref ExternalTargetGroup
+  ExternalListenerRule:
+    Type: 'AWS::ElasticLoadBalancingV2::ListenerRule'
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ExternalTargetGroup
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - "/api/cmdb-ciclass-manager/*"
+              - "/api/cmdb-ciclass-manager"
+      ListenerArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-ListenerHTTPS'
+      Priority: 1  
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${ParentStackName}/-cmdb-ciclassmanager'
+      RetentionInDays: 14
+
+  SvcMaxCpuUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationAlarm'
+      AlarmDescription: "Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicAlert'
+
+  SvcMaxMemoryUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationAlarm'
+      AlarmDescription: "Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicAlert'
+
+  SvcMaxCpuUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'
+
+  SvcMaxMemoryUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'
+  

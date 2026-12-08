@@ -1,0 +1,139 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: This template deploys ECS task for  cmdb etl service
+Parameters:
+  ParentStackName:
+    Type: String
+  WebsiteDomainName:
+    Type: String
+  CmigrateEnv:
+    Type: String
+Resources:
+  ExternalTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${ParentStackName}-Xmigrate-UI-tg'
+      HealthCheckIntervalSeconds: 60
+      HealthCheckPath: "/"
+      HealthCheckPort: 3000
+      HealthCheckTimeoutSeconds: 30
+      UnhealthyThresholdCount: 3
+      HealthyThresholdCount: 3
+      Port: 3000
+      Protocol: HTTP
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: 300
+      TargetType: instance
+      VpcId:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-VPCId'
+         
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Join ['-', [!Ref ParentStackName,  Xmigrate-UI-TaskDefinition]]
+      NetworkMode: bridge
+      RequiresCompatibilities:
+        - EC2
+      Cpu: 2048
+      Memory: 5120
+      ExecutionRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskExecutionRoleArn'
+      TaskRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskRoleArn'
+      ContainerDefinitions:
+        - Name: !Sub '${ParentStackName}-Xmigrate-UI'
+          Image: !Sub '{{resolve:ssm:/__${CmigrateEnv}__/ecr_image/xmigrate-ui}}'
+          PortMappings:
+            - ContainerPort: 3000
+              HostPort: 3000
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: "REACT_APP_DEV_URL"
+              Value: !Sub "https://${WebsiteDomainName}/"
+            - Name: "REACT_APP_CMDB_CI_CLASS_MANAGER_API_URL"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "REACT_APP_CMDB_CI_INTEGRATIONS_API_URL"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "REACT_APP_CMDB_DISCOVERY_ADMIN_API_URL"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "REACT_APP_CMDB_CI_MANAGE_UNMANAGE_DEVICES_API_URL"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "DISABLE_ESLINT_PLUGIN"
+              Value: "true"
+            - Name: "SKIP_PREFLIGHT_CHECK"
+              Value: "true"
+            - Name: "GENERATE_SOURCEMAP"
+              Value: "true"
+            - Name: "REACT_APP_FEATURE_COGNITO"
+              Value: "true" 
+            - Name: "REACT_APP_DEV_ONLY"
+              Value: "false"
+            - Name: "REACT_APP_PRIVATE_IP"
+              Value: "true"                                                                                       
+          MemoryReservation: 4096
+          Memory: 5120                     
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              # awslogs-create-group: "true"
+              awslogs-region: !Ref AWS::Region
+              awslogs-group: !Ref LogGroup
+              awslogs-stream-prefix: ecs
+          Essential: true
+         
+  ExternalService:
+    Type: AWS::ECS::Service
+    DependsOn: 
+      - ExternalListenerRule
+    Properties: 
+      ServiceName: !Sub '${ParentStackName}-Xmigrate-UI'
+      Cluster: !Sub '${ParentStackName}'
+      TaskDefinition: !Ref TaskDefinition
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      DesiredCount: 1
+      HealthCheckGracePeriodSeconds: 30
+      # LaunchType: EC2
+      # NetworkConfiguration: 
+      #   AwsvpcConfiguration:
+      #     AssignPublicIp: DISABLED
+      #     Subnets:
+      #       - Fn::ImportValue:
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ1'
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ2'
+      #     SecurityGroups:
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ContainerSecurityGroup'
+      LoadBalancers:
+        - ContainerName: !Sub '${ParentStackName}-Xmigrate-UI'
+          ContainerPort: 3000
+          TargetGroupArn: !Ref ExternalTargetGroup
+         
+  ExternalListenerRule:
+    Type: 'AWS::ElasticLoadBalancingV2::ListenerRule'
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ExternalTargetGroup
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - "/*"
+              - "/"
+      ListenerArn:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-ListenerHTTPS'
+      Priority: 30
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${ParentStackName}/-Xmigrate-UI'
+      RetentionInDays: 14
+     

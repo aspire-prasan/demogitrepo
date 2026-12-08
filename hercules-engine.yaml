@@ -1,0 +1,231 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: This template deploys ECS task for Hercules Engine service
+Parameters:
+  ParentStackName:
+    Type: String
+  WebsiteDomainName:
+    Type: String
+  CmigrateEnv:
+    Type: String
+Resources:
+  ExternalTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${ParentStackName}-herc-eng-tg'
+      HealthCheckIntervalSeconds: 60
+      HealthCheckPath: "/api/hercules-engine/v1/healthcheck"
+      HealthCheckPort: 5007
+      HealthCheckTimeoutSeconds: 30
+      UnhealthyThresholdCount: 3
+      HealthyThresholdCount: 3
+      Port: 5007
+      Protocol: HTTP
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: 300
+      TargetType: instance
+      VpcId:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-VPCId'    
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Join ['-', [!Ref ParentStackName,  hercules-engine-TaskDefinition]]
+      NetworkMode: bridge
+      RequiresCompatibilities:
+        - EC2
+      # Cpu: 2048
+      # Memory: 4096
+      ExecutionRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskExecutionRoleArn'
+      TaskRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskRoleArn'
+      ContainerDefinitions:
+        - Name: !Sub '${ParentStackName}-hercules-engine'
+          Image: !Sub '{{resolve:ssm:/__${CmigrateEnv}__/ecr_image/hercules-engine}}'
+          PortMappings:
+            - ContainerPort: 5007
+              HostPort: 5007
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: "DISCOVERY_ADMIN_HOST"
+              Value: !Sub "https://${WebsiteDomainName}"
+            - Name: "DISCOVERY_ADMIN_BASE_URL"
+              Value: !Sub "https://${WebsiteDomainName}/api/discovery-admin/v1"
+            - Name: "HERCULES_CALLBACK_BASE_URL"
+              Value: !Sub "https://${WebsiteDomainName}/api"
+            - Name: "RUNNER_CALLBACK_API"
+              Value: !Sub "https://${WebsiteDomainName}/api/requestForm/runner/callback"
+            - Name: "REQUEST_FORM_SECRET_REGION_NAME"
+              Value: !Sub "${AWS::Region}"
+            - Name: "REQUEST_FORM_SECRET_NAME"
+              Value: !Sub 'secret-${ParentStackName}-${AWS::Region}-hercules'
+            - Name: "APM_MONITORING_LOG"
+              Value: "FALSE"
+            - Name: "DISC_APM_SERVER_URL"
+              Value: "https://cmigrate-np-mum-elastic.apm.vpce.ap-south-1.aws.elastic-cloud.com"
+            - Name: "DISC_APM_SECRET_TOKEN"
+              Value: "aIXA0PavmK1sJezZPU"
+            - Name: "DISC_ENVIRONMENT"
+              Value: "AMPPreprod"
+          Secrets:
+            - Name: !Sub 'secret-${ParentStackName}-${AWS::Region}-hercules'
+              ValueFrom: !ImportValue
+                Fn::Sub: '${ParentStackName}-MSKCredentialSecretherculesArn' 
+          MemoryReservation: 1024
+          Memory: 1280
+          Cpu: 512
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-region: !Ref AWS::Region
+              awslogs-group: !Ref LogGroup
+              awslogs-stream-prefix: ecs
+          Essential: true
+          MountPoints:
+            - ContainerPath: "/ar_logs"
+              SourceVolume: "herculesefs"
+              ReadOnly: false
+      Volumes:
+        - Name: herculesefs
+          EFSVolumeConfiguration:
+            FilesystemId: 
+              Fn::ImportValue: 
+                'Fn::Sub': '${ParentStackName}-efsid'
+            # RootDirectory: "/"
+            
+  ExternalService:
+    Type: AWS::ECS::Service
+    DependsOn: 
+      - ExternalListenerRule
+    Properties: 
+      ServiceName: !Sub '${ParentStackName}-hercules-engine'
+      Cluster: !Sub '${ParentStackName}'
+      TaskDefinition: !Ref TaskDefinition
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      DesiredCount: 1
+      HealthCheckGracePeriodSeconds: 30
+      # LaunchType: FARGATE
+      # NetworkConfiguration: 
+      #   AwsvpcConfiguration:
+      #     AssignPublicIp: DISABLED
+      #     Subnets:
+      #       - !Sub '${ECSPrivateSubnetAZ1ID}'
+      #       - !Sub '${ECSPrivateSubnetAZ2ID}'
+      #     SecurityGroups:
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ContainerSecurityGroup'
+      LoadBalancers:
+        - ContainerName: !Sub '${ParentStackName}-hercules-engine'
+          ContainerPort: 5007
+          TargetGroupArn: !Ref ExternalTargetGroup
+
+
+  ExternalListenerRule:
+    Type: 'AWS::ElasticLoadBalancingV2::ListenerRule'
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ExternalTargetGroup
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - "/api/hercules-engine/*"
+              - "/api/hercules-engine"
+      ListenerArn:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-ListenerHTTPS'
+      Priority: 23
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${ParentStackName}/-hercules-engine'
+      RetentionInDays: 14
+  SvcMaxCpuUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationAlarm'
+      AlarmDescription: "Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicAlert'
+
+  SvcMaxMemoryUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationAlarm'
+      AlarmDescription: "Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicAlert'
+  SvcMaxCpuUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'
+
+  SvcMaxMemoryUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'

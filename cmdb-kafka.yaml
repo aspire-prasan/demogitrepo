@@ -1,0 +1,276 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: This template deploys ECS task for  cmdb ciclass manager service
+Parameters:
+  ParentStackName:
+    Type: String
+  WebsiteDomainName:
+    Type: String
+  CmigrateEnv:
+    Type: String
+Resources:
+  ExternalTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${ParentStackName}-cmdb-kafka-tg'
+      HealthCheckIntervalSeconds: 60
+      HealthCheckPath: "/api/cmdb-kafka/health"
+      HealthCheckPort: 3055
+      HealthCheckTimeoutSeconds: 30
+      UnhealthyThresholdCount: 3
+      HealthyThresholdCount: 3
+      Port: 3055
+      Protocol: HTTP
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: 300
+      TargetType: instance
+      VpcId:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-VPCId'
+
+       
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Join ['-', [!Ref ParentStackName,  cmdb-kafka-TaskDefinition]]
+      NetworkMode: bridge
+      RequiresCompatibilities:
+        - EC2
+      # Cpu: 1024
+      # Memory: 3072
+      ExecutionRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskExecutionRoleArn'
+      TaskRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskRoleArn'
+      ContainerDefinitions:
+        - Name: !Sub '${ParentStackName}-cmdb-kafka'
+          Image: !Sub '{{resolve:ssm:/__${CmigrateEnv}__/ecr_image/cmdb-kafka}}'
+          PortMappings:
+            - ContainerPort: 3055
+              HostPort: 3055
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: "AWS_DEFAULT_REGION"
+              Value: !Sub "${AWS::Region}"
+            - Name: "CMDB_ENVIRONMENT"
+              Value: "AMPPP"  
+            - Name: "CMDB_DB_CONNECTION_KEY"
+              Value: !Sub "secret-${ParentStackName}-cmdb2-secmgr-6"  
+            - Name: "CMDB2_DEPLOYMENT_SECRET_PATTERN"
+              Value: !Sub "secret-${ParentStackName}-cmdb2-secmgr-6-2-"
+            - Name: "CMDB_MSK_KEY"
+              Value: !Sub "AmazonMSK_awssecmgr-cmdb-discovery-${ParentStackName}-${AWS::Region}-amazon-msk"
+              # Value: !Sub "AmazonMSK_awssecmgr-${ParentStackName}-cmdb-user"
+            - Name: "CMDB_MSK_BROKER_URL"
+              Value: 
+                Fn::ImportValue:
+                  'Fn::Sub': '${ParentStackName}-MSKBrokerEndpointsNew'
+            - Name: "CMDB_KAFKA_BROKER_URL"
+              Value: 
+                Fn::ImportValue:
+                  'Fn::Sub': '${ParentStackName}-MSKBrokerEndpointsNew'
+            - Name: "CMDB_ETL_PROCESS_URL"
+              Value: !Sub "https://${WebsiteDomainName}/api/cmdb-etl/v1/transform"
+            - Name: "CMDB_PLATFORM"
+              Value: "AWS"
+            - Name: "CMDB_AZURE_KEY_VAULT"
+              Value: "chubbpoc"
+            - Name: "CMDB_KAFKA_PORT"
+              Value: "3055"
+            - Name: "CMDB_KAFKA_HOST"
+              Value: "localhost"
+            - Name: "CMDB_AZURE_DB_CONNECTION_KEY"
+              Value: "secret-cmdb-dev-apsouth-azure"
+            - Name: "CMDB_KAFKA_TYPE"
+              Value: "MSK"
+            - Name: "CMDB_MSK_MACHANISM"
+              Value: "SASL_SCRAM"
+            - Name: "CMDB_AZURE_SECURE_KEY_PATTERN"
+              Value: "secret-cmdb-dev-"
+            - Name: "CMDB_KAFKA_CONSUMERS_COUNT"
+              Value: "1"
+            - Name: "ETL_SERVICE_AXIOS_WAIT_TIME"
+              Value: "15000"
+            - Name: "ETL_SERVICE_TIMEOUT_SLEEP_TIME"
+              Value: "20"
+            - Name: "ETL_SERVICE_WAIT_TIME_REQUIRED"
+              Value: "TRUE"
+            - Name: "LOGGER_LEVEL"
+              Value: "debug"
+            - Name: "IS_PLATFORM_AWS_ONE_CLICK"
+              Value: "FALSE"
+            - Name: "AWS_ONE_CLICK_DEFAULT_CLIENT_ID"
+              Value: "MCS_f364c266b42e4e17b3fe7dbc6af5ed19"
+            - Name: "CMDB_REQ_RES_LIMIT"
+              Value: "2mb"
+            - Name: "CMDB_MSK_CONSUMER_RVTOOL_REQUIRED"
+              Value: "true"       
+            - Name: "CMDB_KAFKA_LOGGER_LEVEL"
+              Value: "debug"  
+            - Name: "CMDB_KAFKA_ELASTIC_KEY"
+              Value: !Sub "secret-${ParentStackName}-${AWS::Region}-elastic-key"         
+          Secrets:
+            - Name: !Sub "secret-${ParentStackName}-cmdb2-secmgr-6"
+              ValueFrom: !ImportValue
+                Fn::Sub: '${ParentStackName}-RDSCMDBDBSecretArn'
+            # - Name: !Sub "AmazonMSK_awssecmgr-${ParentStackName}-cmdb-user"
+            #   ValueFrom: !ImportValue
+            #     Fn::Sub: '${ParentStackName}-MSKCredentialSecretArn'
+            - Name: !Sub "AmazonMSK_awssecmgr-cmdb-discovery-${ParentStackName}-${AWS::Region}-amazon-msk"
+              ValueFrom: !ImportValue
+                Fn::Sub: '${ParentStackName}-MSKCredentialSecrettenantNewArn'  
+            - Name: !Sub "secret-${ParentStackName}-${AWS::Region}-elastic-key"
+              ValueFrom: !ImportValue
+                Fn::Sub: '${ParentStackName}-ElasticSecretArn'          
+          MemoryReservation: 512
+          Memory: 768
+          Cpu: 256        
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              # awslogs-create-group: "true"
+              awslogs-region: !Ref AWS::Region
+              awslogs-group: !Ref LogGroup
+              awslogs-stream-prefix: ecs
+          Essential: true
+
+       
+  ExternalService:
+    Type: AWS::ECS::Service
+    DependsOn: 
+      - ExternalListenerRule
+      # - Service
+    Properties: 
+      ServiceName: !Sub '${ParentStackName}-cmdb-kafka'
+      Cluster: !Sub '${ParentStackName}'
+      TaskDefinition: !Ref TaskDefinition
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      DesiredCount: 1
+      HealthCheckGracePeriodSeconds: 30
+      # LaunchType: EC2
+      # NetworkConfiguration: 
+      #   AwsvpcConfiguration:
+      #     AssignPublicIp: DISABLED
+      #     Subnets:
+      #       - Fn::ImportValue:
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ1'
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ2'
+      #     SecurityGroups:
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ContainerSecurityGroup'
+      LoadBalancers:
+        - ContainerName: !Sub '${ParentStackName}-cmdb-kafka'
+          ContainerPort: 3055
+          TargetGroupArn: !Ref ExternalTargetGroup
+
+       
+  ExternalListenerRule:
+    Type: 'AWS::ElasticLoadBalancingV2::ListenerRule'
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ExternalTargetGroup
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - "/api/cmdb-kafka/*"
+              - "/api/cmdb-kafka"
+      ListenerArn:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-ListenerHTTPS'
+      Priority: 4
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${ParentStackName}/-cmdb-kafka'
+      RetentionInDays: 14
+
+  SvcMaxCpuUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationAlarm'
+      AlarmDescription: "Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicAlert'
+
+  SvcMaxMemoryUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationAlarm'
+      AlarmDescription: "Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicAlert'
+  SvcMaxCpuUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'
+
+  SvcMaxMemoryUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'

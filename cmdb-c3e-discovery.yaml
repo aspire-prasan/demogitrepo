@@ -1,0 +1,260 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: This template deploys ECS task for discovery producer service
+Parameters:
+  ParentStackName:
+    Type: String
+  WebsiteDomainName:
+    Type: String
+  CmigrateEnv:
+    Type: String
+  tenant:
+    Type: String
+Resources:
+  ExternalTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${ParentStackName}-c3e-discovery-tg'
+      HealthCheckIntervalSeconds: 60
+      HealthCheckPath: "/api/c3ediscovery/health"
+      HealthCheckPort: 5005
+      HealthCheckTimeoutSeconds: 30
+      UnhealthyThresholdCount: 3
+      HealthyThresholdCount: 3
+      Port: 5005
+      Protocol: HTTP
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: 300
+      TargetType: instance
+      VpcId:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-VPCId'   
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Join ['-', [!Ref ParentStackName,  cmdb-c3e-discovery-TaskDefinition]]
+      NetworkMode: bridge
+      RequiresCompatibilities:
+        - EC2
+      # Cpu: 1024
+      # Memory: 3072
+      ExecutionRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskExecutionRoleArn'
+      TaskRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskRoleArn'
+      ContainerDefinitions:
+        - Name: !Sub '${ParentStackName}-cmdb-c3e-discovery'
+          Image: !Sub '{{resolve:ssm:/__${CmigrateEnv}__/ecr_image/cmdb-c3e-discovery}}'
+          PortMappings:
+            - ContainerPort: 5005
+              HostPort: 5005
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: "DISCOVERY_ENVIRONMENT"
+              Value: "SMBPP"
+            - Name: "C3EDISCOVERY_HOST"
+              Value: "http://localhost"
+            - Name: "C3EDISCOVERY_PORT"
+              Value: "5005"
+            - Name: "AWS_DEFAULT_REGION"
+              Value: !Sub "${AWS::Region}"
+            - Name: "DISC_REQ_RES_LIMIT"
+              Value: "50mb"
+            - Name: "DISC_KAFKA_CONSUMER_TYPE"
+              Value: "MSK"
+            - Name: "DISC_MSK_MACHANISM"
+              Value: "SASL_SCRAM" 
+            - Name: "DISC_MSK_CLIENT_SECRET_NAMES"
+              Value: !Sub 'AmazonMSK_awssecmgr-cmdb-discovery-${ParentStackName}-${AWS::Region}-amazon-msk'
+            - Name: "DISC_MSK_BROKER_URL"
+              Value: 
+                Fn::ImportValue:
+                  'Fn::Sub': '${ParentStackName}-MSKBrokerEndpointsNew'
+            - Name: "DISC_KAFKA_BROKER_URL"
+              Value: 
+                 Fn::ImportValue:
+                   'Fn::Sub': '${ParentStackName}-MSKBrokerEndpointsNew'
+            - Name: "DISC_DISCOVERY_TOPIC_NAME" 
+              Value: "discoveryenginetopic"
+            - Name: "DISC_AWS_SERVICE_MAX_RETRIES"
+              Value: "5"
+            - Name: "DISC_AWS_CONFIG_SERVICE_BASE_DELAY_MICRO_SECONDS"
+              Value: "400"
+            - Name: "DISCOVERY_CONSUMER_REFRESH_API"
+              Value: !Sub "https://${WebsiteDomainName}/api/discoveryconsumer/topics/resubscribe"
+            - Name: "C3E_CMIGRATE_JWT_KEY"
+              Value: !Sub "awssecmgr-c3ediscovery-${AWS::Region}-${tenant}-cmigrate_secret" 
+            - Name: "C3E_CMIGRATE_JWT_REGION"
+              Value: !Sub "${AWS::Region}"
+            - Name: "C3E_DISCOVERY_TOPIC_NAME"
+              Value: "c3ediscoverytopic"
+            - Name: "C3E_DISCOVERY_PROD_TOPIC_PARTITIONS"
+              Value: "3"
+            - Name: "C3E_DISCOVERY_PROD_TOPIC_REPLICATION_FACTOR"
+              Value: "2"
+            - Name: "DISC_IS_PLATFORM_AWS_ONE_CLICK"
+              Value: "FALSE"
+            - Name: "C3EDISCOVERY_LOGGER_LEVEL"
+              Value: "debug"   
+            - Name: "C3E_DISCOVERY_S3_BUCKET_NAME"
+              Value: !Sub "cmigrate-${tenant}-cmdb-app"      
+          Secrets:
+            - Name: !Sub "AmazonMSK_awssecmgr-cmdb-discovery-${ParentStackName}-${AWS::Region}-amazon-msk"
+              ValueFrom: !ImportValue
+                Fn::Sub: '${ParentStackName}-MSKCredentialSecrettenantNewArn'
+            - Name: !Sub "awssecmgr-c3ediscovery-${AWS::Region}-${tenant}-cmigrate_secret"
+              ValueFrom: !ImportValue
+                Fn::Sub: '${ParentStackName}-c3ediscoveryArn'
+          MemoryReservation: 512
+          Memory: 768
+          Cpu: 256                                        
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              # awslogs-create-group: "true"
+              awslogs-region: !Ref AWS::Region
+              awslogs-group: !Ref LogGroup
+              awslogs-stream-prefix: ecs
+          Essential: true
+         
+  ExternalService:
+    Type: AWS::ECS::Service
+    DependsOn: 
+      - ExternalListenerRule
+      # - Service
+    Properties: 
+      ServiceName: !Sub '${ParentStackName}-cmdb-c3e-discovery'
+      Cluster: !Sub '${ParentStackName}'
+      TaskDefinition: !Ref TaskDefinition
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      DesiredCount: 1
+      HealthCheckGracePeriodSeconds: 30
+      # LaunchType: EC2
+      # NetworkConfiguration: 
+      #   AwsvpcConfiguration:
+      #     AssignPublicIp: DISABLED
+      #     Subnets:
+      #       - Fn::ImportValue:
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ1'
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ2'
+      #     SecurityGroups:
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ContainerSecurityGroup'
+      LoadBalancers:
+        - ContainerName: !Sub '${ParentStackName}-cmdb-c3e-discovery'
+          ContainerPort: 5005
+          TargetGroupArn: !Ref ExternalTargetGroup
+         
+  ExternalListenerRule:
+    Type: 'AWS::ElasticLoadBalancingV2::ListenerRule'
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ExternalTargetGroup
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - "/api/c3ediscovery/*"
+              - "/api/c3ediscovery"
+      ListenerArn:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-ListenerHTTPS'
+      Priority: 28
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${ParentStackName}/-cmdb-c3e-discovery'
+      RetentionInDays: 14
+
+
+  SvcMaxCpuUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationAlarm'
+      AlarmDescription: "Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicAlert'
+
+  SvcMaxMemoryUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationAlarm'
+      AlarmDescription: "Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicAlert'
+
+  SvcMaxCpuUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'
+
+  SvcMaxMemoryUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'
+    

@@ -1,0 +1,319 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: This template deploys ECS task for  cmdb ciclass manager service
+Parameters:
+  ParentStackName:
+    Type: String
+  WebsiteDomainName:
+    Type: String
+  CmigrateEnv:
+    Type: String
+  tenant:
+    Type: String
+Resources:
+  ExternalTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${ParentStackName}-disc-admin-tg'
+      HealthCheckIntervalSeconds: 60
+      HealthCheckPath: "/api/discovery-admin/health"
+      HealthCheckPort: 4004
+      HealthCheckTimeoutSeconds: 30
+      UnhealthyThresholdCount: 3
+      HealthyThresholdCount: 3
+      Port: 4004
+      Protocol: HTTP
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: 300
+      TargetType: instance
+      VpcId:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-VPCId'
+       
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Join ['-', [!Ref ParentStackName,  discovery-admin-TaskDefinition]]
+      NetworkMode: bridge
+      RequiresCompatibilities:
+        - EC2
+      # Cpu: 2048
+      # Memory: 4096
+      ExecutionRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskExecutionRoleArn'
+      TaskRoleArn: 
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-TaskRoleArn'
+      ContainerDefinitions:
+        - Name: !Sub '${ParentStackName}-discovery-admin'
+          Image: !Sub '{{resolve:ssm:/__${CmigrateEnv}__/ecr_image/discovery-admin}}'
+          PortMappings:
+            - ContainerPort: 4004
+              HostPort: 4004
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: "AWS_DEFAULT_REGION"
+              Value: !Sub "${AWS::Region}"
+            - Name: "DISCOVERY_ENVIRONMENT"
+              Value: "AMPPP_CMIGRATE"  
+            - Name: "DISCOVERY_DB_CONNECTION_KEY"
+              Value: !Sub "secret-${ParentStackName}-cmdb2-secmgr-6"
+            - Name: "DISCOVERY_SECURE_KEY_PATTERN"
+              Value: !Sub "secret-np-${AWS::Region}-wl-tg_ampp_cmdb2-secmgr-2-"
+            - Name: "DISCOVERY_ENGINE_DISCOVERY_LAUNCH_URL"
+              Value: !Sub "https://${WebsiteDomainName}/api/discovery-engine/v1/discovery_launch"
+            - Name: "GET_CIS_BY_UNIQUEID_AND_TYPELIST_URL"
+              Value: !Sub "https://${WebsiteDomainName}/api/cmdb-ciclass-manager/v1/getCIsByUniqueIdAndTypeList"
+            - Name: "DISCOVERY_ADMIN_HOST"
+              Value: "localhost"
+            - Name: "DISCOVERY_ADMIN_PORT"
+              Value: "4004"
+            - Name: "CMDB_PLATFORM"
+              Value: "AWS"
+            - Name: "CMDB_AZURE_KEY_VAULT"
+              Value: "chubbpoc"
+            - Name: "CMDB_APP_AZURE_SECRETS"
+              Value: "secret-cmdb-dev-apsouth-azure"
+            - Name: "CMDB_AZURE_SECURE_KEY_PATTERN"
+              Value: "secret-cmdb-dev-"
+            - Name: "DISCOVERY_AWS_SERVICE_MAX_RETRIES"
+              Value: "10"
+            - Name: "DISCOVERY_AWS_CONFIG_SERVICE_BASE_DELAY_MICRO_SECONDS"
+              Value: "500"
+            - Name: "DISCOVERY_JOB_SCHEDULER_URL"
+              Value: !Sub "https://${WebsiteDomainName}/api/discovery-job-scheduler/v1/configure-job"
+            - Name: "DISC_REQ_RES_LIMIT"
+              Value: "2mb"
+            - Name: "DISC_HOST_URL"
+              Value: !Sub "https://${WebsiteDomainName},http://localhost:4210,http://localhost:3000"
+            - Name: "DISCOVERY_EE_ENV"
+              Value: "AWSECS"
+            - Name: "DISCOVERY_EE_SUPPORTED_TYPES_STANDALONEVM"
+              Value: "AR,DOCKER"
+            - Name: "DISCOVERY_EE_DEFAULT_TYPE_STANDALONEVM"
+              Value: "AR"
+            - Name: "DISCOVERY_EE_SUPPORTED_TYPES_AWSECS"
+              Value: "AR,AWSECS"
+            - Name: "DISCOVERY_EE_DEFAULT_TYPE_AWSECS"
+              Value: "AWSECS"
+            - Name: "DISCOVERY_EE_SUPPORTED_TYPES_AWSEKS"
+              Value: "AR,AWSEKS"
+            - Name: "DISCOVERY_EE_DEFAULT_TYPE_AWSEKS"
+              Value: "AWSEKS"
+            - Name: "DISCOVERY_EE_TYPE"
+              Value: "AWSECS"  
+            - Name: "DISCOVERY_ELASTIC_APM_SERVER_URL"
+              Value: "https://01822befa41047888e16211721ea0eae.apm.ap-south-1.aws.elastic-cloud.com:443"
+            - Name: "DISCOVERY_ELASTIC_DISCOVERY_ADMIN_SERVICE_NAME"
+              Value: "discovery-admin"
+            - Name: "DISCOVERY_ADMIN_ELASTIC_KEY"
+              Value: !Sub "secret-${ParentStackName}-${AWS::Region}-elastic-key"         
+            - Name: "DISCOVERY_APM_MONITORING_LOG"
+              Value: "false"
+            - Name: "FETCH_TENANT_BY_IDS_URL"
+              Value: !Sub "https://${WebsiteDomainName}/api/cmigrate-admin/v1/fetch_tenant_by_ids/"
+            - Name: "CMIGRATE_AUTH_SERVER"
+              Value: !Sub "https://${WebsiteDomainName}/api/cmigrate-auth/v1/check-token/" 
+            - Name: "AUDIT_LOGS_ENABLED"
+              Value: "true"
+            - Name: "USER_GROUP_AND_USER_ROLE_MIGRATE_URL"
+              Value: !Sub "https://${WebsiteDomainName}/api/cmigrate-admin/v1/get-user-roles-and-groups/"
+            - Name: "DISCOVERY_ADMIN_LOGGER_LEVEL"
+              Value: "debug"  
+            - Name: "SECURE_MANAGER_TYPE"
+              Value: "new" 
+            - Name: "SAVE_SECRET_URL"
+              Value: !Sub 'https://${WebsiteDomainName}/api/secret-manager/v1/save-secret-default' 
+            - Name: "RETRIEVE_SECRET_URL"
+              Value: !Sub 'https://${WebsiteDomainName}/api/secret-manager/v1/retrieve-secret'  
+            - Name: "UPDATE_SECRET_URL"
+              Value: !Sub 'https://${WebsiteDomainName}/api/secret-manager/v1/update-secret-default' 
+            - Name: "DISCOVERY_SAVE_SECURE_KEY_URL"
+              Value: !Sub 'https://${WebsiteDomainName}/api/secret-manager/v1/save-secret-default' 
+            - Name: "DISCOVERY_RETRIEVE_SECURE_KEY_URL"
+              Value: !Sub 'https://${WebsiteDomainName}/api/secret-manager/v1/retrieve-secret'  
+            - Name: "DISCOVERY_UPDATE_SECURE_KEY_URL"
+              Value: !Sub 'https://${WebsiteDomainName}/api/secret-manager/v1/update-secret-default'   
+            - Name: "DISCOVERY_S3_BUCKET_NAME"
+              Value: !Sub "cmigrate-${tenant}-cmdb-app"
+            - Name: "DISCOVERY_GENERATE_BOOTSTRAP_MESSAGE_URL"
+              Value: !Sub 'https://${WebsiteDomainName}/api/discovery-engine/v1/generateBootstrapMessage'
+            - Name: "DISCOVERY_C3_OFFLINE_FILE_UNZIP_URL"
+              Value: !Sub 'https://${WebsiteDomainName}/api/c3ediscovery/v1/c3eOfflinefileUnzip'
+            - Name: "DISCOVERY_C3DISC_MANAGER_KEY"
+              Value: "awssecmgr-c3ediscovery-apsouth1-smbpp-cmigrate_secret"
+            - Name: "DISCOVERY_C3DISC_MANAGER_REGION"
+              Value: !Sub "${AWS::Region}"
+            - Name: "DISCOVERY_C3E_BUS_MSK_CLIENT_REGION"
+              Value: !Sub "${AWS::Region}" 
+            - Name: "DISCOVERY_APP_SECRET"
+              Value: !Sub "secret-${ParentStackName}-cmdb2-secmgr-6"
+            - Name: "DISCOVERY_C3E_BUS_MSK_CLIENT_NAMES"
+              Value: !Sub 'AmazonMSK_awssecmgr-c3ebus-${ParentStackName}-${AWS::Region}-amazon-msk'
+            
+          Secrets:
+            - Name: !Sub "secret-${ParentStackName}-cmdb2-secmgr-6"
+              ValueFrom: !ImportValue
+                Fn::Sub: '${ParentStackName}-RDSCMDBDBSecretArn'
+            - Name: !Sub "secret-${ParentStackName}-${AWS::Region}-elastic-key"
+              ValueFrom: !ImportValue
+                Fn::Sub: '${ParentStackName}-ElasticSecretArn'
+          MemoryReservation: 512
+          Memory: 768
+          Cpu: 256          
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              # awslogs-create-group: "true"
+              awslogs-region: !Ref AWS::Region
+              awslogs-group: !Ref LogGroup
+              awslogs-stream-prefix: ecs
+          Essential: true
+          MountPoints:
+            - ContainerPath: "/discovery-logs"
+              SourceVolume: "discadminefs"
+              ReadOnly: false
+      Volumes:
+        - Name: discadminefs
+          EFSVolumeConfiguration:
+            FilesystemId: 
+              Fn::ImportValue: 
+                'Fn::Sub': '${ParentStackName}-efsid'
+            RootDirectory: "/"
+        
+  ExternalService:
+    Type: AWS::ECS::Service
+    DependsOn: 
+      - ExternalListenerRule
+    Properties: 
+      ServiceName: !Sub '${ParentStackName}-discovery-admin'
+      Cluster: !Sub '${ParentStackName}'
+      TaskDefinition: !Ref TaskDefinition
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      DesiredCount: 1
+      HealthCheckGracePeriodSeconds: 30
+      # LaunchType: EC2
+      # NetworkConfiguration: 
+      #   AwsvpcConfiguration:
+      #     AssignPublicIp: DISABLED
+      #     Subnets:
+      #       - Fn::ImportValue:
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ1'
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ECSPrivateSubnetAZ2'
+      #     SecurityGroups:
+      #       - Fn::ImportValue: 
+      #           'Fn::Sub': '${ParentStackName}-ContainerSecurityGroup'
+      LoadBalancers:
+        - ContainerName: !Sub '${ParentStackName}-discovery-admin'
+          ContainerPort: 4004
+          TargetGroupArn: !Ref ExternalTargetGroup
+          
+  ExternalListenerRule:
+    Type: 'AWS::ElasticLoadBalancingV2::ListenerRule'
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ExternalTargetGroup
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - "/api/discovery-admin/*"
+              - "/api/discovery-admin"
+      ListenerArn:
+        Fn::ImportValue:
+          'Fn::Sub': '${ParentStackName}-ListenerHTTPS'
+      Priority: 6
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${ParentStackName}/-discovery-admin'
+      RetentionInDays: 14
+
+  SvcMaxCpuUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationAlarm'
+      AlarmDescription: "Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'
+
+  SvcMaxMemoryUtilizationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationAlarm'
+      AlarmDescription: "Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'
+  SvcMaxCpuUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxCpuUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high CPU utilization in ECS service"
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'
+
+  SvcMaxMemoryUtilizationCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ExternalService.Name}-MaxMemoryUtilizationCriticalAlarm'
+      AlarmDescription: "CRITICAL Alarm for high Memory utilization in ECS service"
+      MetricName: "MemoryUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Maximum"
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 95
+      ComparisonOperator: "GreaterThanThreshold"
+      Dimensions:
+        - Name: "ClusterName"
+          Value: !Sub '${ParentStackName}'
+        - Name: "ServiceName"
+          Value: !Sub '${ExternalService.Name}'
+      AlarmActions:
+        - Fn::ImportValue: !Sub 'cmig-${ParentStackName}-SNSTopicCritical'   
